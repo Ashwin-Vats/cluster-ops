@@ -1,0 +1,75 @@
+---
+- name: Install Kubernetes and Cloud Tools
+  hosts: local
+  become: yes
+  vars:
+    kops_version: "1.28.0"
+    kubectl_version: "1.28.0"
+    helm_version: "3.13.0"
+    argocd_version: "2.8.0"
+
+  tasks:
+    - name: Update package cache
+      package:
+        update_cache: yes
+      when: ansible_os_family == 'Debian'
+
+    - name: Install required packages
+      package:
+        name:
+          - curl
+          - wget
+          - unzip
+          - python3-pip
+        state: present
+
+    - name: Install AWS CLI v2
+      include_tasks: tasks/install_awscli.yml
+
+    - name: Install kubectl
+      get_url:
+        url: "https://dl.k8s.io/release/v{{ kubectl_version }}/bin/linux/amd64/kubectl"
+        dest: /usr/local/bin/kubectl
+        mode: '0755'
+
+    - name: Install kOps
+      get_url:
+        url: "https://github.com/kubernetes/kops/releases/download/v{{ kops_version }}/kops-linux-amd64"
+        dest: /usr/local/bin/kops
+        mode: '0755'
+
+    - name: Install Helm
+      unarchive:
+        src: "https://get.helm.sh/helm-v{{ helm_version }}-linux-amd64.tar.gz"
+        dest: /tmp/
+        remote_src: yes
+      register: helm_archive
+
+    - name: Move Helm binary
+      copy:
+        src: "/tmp/linux-amd64/helm"
+        dest: /usr/local/bin/helm
+        mode: '0755'
+        remote_src: yes
+      when: helm_archive.changed
+
+    - name: Install ArgoCD CLI
+      get_url:
+        url: "https://github.com/argoproj/argo-cd/releases/download/v{{ argocd_version }}/argocd-linux-amd64"
+        dest: /usr/local/bin/argocd
+        mode: '0755'
+
+    - name: Verify installations
+      command: "{{ item }} version --client"
+      loop:
+        - kubectl
+        - kops
+        - helm
+        - argocd
+      register: version_check
+      failed_when: version_check.rc != 0
+
+    - name: Display versions
+      debug:
+        msg: "{{ item.stdout }}"
+      loop: "{{ version_check.results }}"

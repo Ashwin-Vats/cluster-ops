@@ -1,0 +1,44 @@
+---
+- name: Destroy kOps Kubernetes Cluster
+  hosts: local
+  vars:
+    env: dev
+    cluster_name: "{{ env }}.corp.example.internal"
+
+  tasks:
+    - name: Confirm cluster exists
+      command: "kops get cluster {{ cluster_name }}"
+      register: cluster_check
+      failed_when: cluster_check.rc != 0
+      changed_when: false
+
+    - name: Display cluster to be destroyed
+      debug:
+        msg: "Destroying cluster: {{ cluster_name }}"
+
+    - name: Delete kOps cluster
+      command: "kops delete cluster {{ cluster_name }} --yes"
+      register: kops_delete
+      changed_when: "'deleted' in kops_delete.stdout"
+
+    - name: Wait for cluster deletion
+      pause:
+        seconds: 60
+
+    - name: Verify cluster is deleted
+      command: "kops get cluster {{ cluster_name }}"
+      register: verify_delete
+      failed_when: verify_delete.rc == 0  # Should fail if deleted
+      changed_when: false
+
+    - name: Clean up local kubeconfig
+      command: "kubectl config delete-cluster {{ cluster_name }}"
+      ignore_errors: yes
+
+    - name: Clean up local context
+      command: "kubectl config delete-context {{ cluster_name }}"
+      ignore_errors: yes
+
+    - name: Display destruction completion
+      debug:
+        msg: "Cluster {{ cluster_name }} has been successfully destroyed"

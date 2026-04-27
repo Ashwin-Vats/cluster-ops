@@ -1,0 +1,77 @@
+---
+- name: Create kOps Kubernetes Cluster
+  hosts: local
+  vars:
+    env: dev
+    terraform_dir: "../../infra-live/{{ env }}"
+    cluster_name: "{{ env }}.corp.example.internal"
+    k8s_version: "1.28.0"  # Pinned to stable version for production workloads
+    state_store: ""  # Will be set from Terraform output
+
+  pre_tasks:
+    - name: Get Terraform outputs
+      command: "cd {{ terraform_dir }} && terraform output -json"
+      register: tf_outputs
+      changed_when: false
+
+    - name: Parse Terraform outputs
+      set_fact:
+        vpc_id: "{{ (tf_outputs.stdout | from_json).vpc_id.value }}"
+        private_subnets: "{{ (tf_outputs.stdout | from_json).private_subnets.value }}"
+        public_subnets: "{{ (tf_outputs.stdout | from_json).public_subnets.value }}"
+        hosted_zone_id: "{{ (tf_outputs.stdout | from_json).hosted_zone_id.value }}"
+        kms_arn: "{{ (tf_outputs.stdout | from_json).kms_arn.value }}"
+        s3_state_bucket: "{{ (tf_outputs.stdout | from_json).s3_state_bucket.value }}"
+        node_instance_profile_arn: "{{ (tf_outputs.stdout | from_json).node_instance_profile_arn.value }}"
+
+    - name: Set state store
+      set_fact:
+        state_store: "s3://{{ s3_state_bucket }}"
+
+  tasks:
+    - name: Create kOps cluster configuration
+      template:
+        src: templates/cluster.yaml.j2
+        dest: "/tmp/{{ cluster_name }}.yaml"
+      vars:
+        cluster_name: "{{ cluster_name }}"
+        k8s_version: "{{ k8s_version }}"
+        vpc_id: "{{ vpc_id }}"
+        private_subnets: "{{ private_subnets }}"
+        public_subnets: "{{ public_subnets }}"
+        hosted_zone_id: "{{ hosted_zone_id }}"
+        kms_arn: "{{ kms_arn }}"
+        node_instance_profile_arn: "{{ node_instance_profile_arn }}"
+        state_store: "{{ state_store }}"
+
+    - name: Create kOps cluster
+      command: "kops create -f /tmp/{{ cluster_name }}.yaml"
+      register: kops_create
+      changed_when: "'created' in kops_create.stdout"
+
+    - name: Update kOps cluster
+      command: "kops update cluster {{ cluster_name }} --yes"
+      register: kops_update
+      changed_when: "'updated' in kops_update.stdout"
+
+    - name: Validate kOps cluster
+      command: "kops validate cluster {{ cluster_name }} --wait 10m"
+      register: kops_validate
+      retries: 30
+      delay: 20
+      until: kops_validate.rc == 0
+      failed_when: kops_validate.rc != 0
+
+    - name: Get kubeconfig
+      command: "kops export kubecfg {{ cluster_name }} --admin"
+      register: kubeconfig_export
+      changed_when: false
+
+    - name: Verify kubectl access
+      command: kubectl cluster-info
+      register: cluster_info
+      failed_when: cluster_info.rc != 0
+
+    - name: Display cluster info
+      debug:
+        msg: "{{ cluster_info.stdout }}"

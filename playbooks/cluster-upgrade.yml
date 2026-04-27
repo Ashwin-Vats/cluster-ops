@@ -1,0 +1,55 @@
+---
+- name: Upgrade kOps Kubernetes Cluster
+  hosts: local
+  vars:
+    env: dev
+    cluster_name: "{{ env }}.corp.example.internal"
+    new_k8s_version: "1.28.1"  # Specify target version
+
+  tasks:
+    - name: Check current cluster version
+      command: "kops get cluster {{ cluster_name }} -o yaml"
+      register: cluster_info
+      changed_when: false
+
+    - name: Display current version
+      debug:
+        msg: "Current cluster: {{ cluster_info.stdout | from_yaml | json_query('spec.kubernetesVersion') }}"
+
+    - name: Update cluster Kubernetes version
+      command: "kops edit cluster {{ cluster_name }}"
+      register: edit_cluster
+      changed_when: false
+      # Note: This would need interactive editing, consider using kops set
+
+    - name: Set new Kubernetes version
+      command: "kops set cluster {{ cluster_name }} spec.kubernetesVersion={{ new_k8s_version }}"
+      register: set_version
+      changed_when: "'updated' in set_version.stdout"
+
+    - name: Update cluster
+      command: "kops update cluster {{ cluster_name }} --yes"
+      register: kops_update
+      changed_when: "'updated' in kops_update.stdout"
+
+    - name: Rolling update nodes
+      command: "kops rolling-update cluster {{ cluster_name }} --yes"
+      register: rolling_update
+      changed_when: "'updated' in rolling_update.stdout"
+
+    - name: Validate cluster after upgrade
+      command: "kops validate cluster {{ cluster_name }} --wait 15m"
+      register: kops_validate
+      retries: 45
+      delay: 20
+      until: kops_validate.rc == 0
+      failed_when: kops_validate.rc != 0
+
+    - name: Verify kubectl access
+      command: kubectl version --short
+      register: version_check
+      failed_when: version_check.rc != 0
+
+    - name: Display upgrade completion
+      debug:
+        msg: "Cluster upgrade completed successfully to version {{ new_k8s_version }}"

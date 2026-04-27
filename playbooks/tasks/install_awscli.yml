@@ -1,0 +1,24 @@
+---
+- name: Download AWS CLI v2 installer
+  get_url:
+    url: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+    dest: /tmp/awscliv2.zip
+
+- name: Unzip AWS CLI installer
+  unarchive:
+    src: /tmp/awscliv2.zip
+    dest: /tmp/
+    remote_src: yes
+
+- name: Install AWS CLI v2
+  command: /tmp/aws/install
+  become: yes
+
+- name: Verify AWS CLI installation
+  command: aws --version
+  register: aws_version
+  failed_when: aws_version.rc != 0
+
+- name: Display AWS CLI version
+  debug:
+    msg: "{{ aws_version.stdout }}"

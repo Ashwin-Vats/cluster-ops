@@ -1,0 +1,120 @@
+---
+- name: Bootstrap Kubernetes Add-ons
+  hosts: local
+  vars:
+    env: dev
+    cluster_name: "{{ env }}.corp.example.internal"
+    hosted_zone_name: "corp.example.internal"
+    cert_issuer_type: "staging"  # Use 'production' for stage/prod
+
+  tasks:
+    - name: Add Helm repositories
+      command: "{{ item }}"
+      loop:
+        - "helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/"
+        - "helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx"
+        - "helm repo add aws-load-balancer-controller https://aws.github.io/eks-charts"
+        - "helm repo add external-dns https://kubernetes-sigs.github.io/external-dns/"
+        - "helm repo add cert-manager https://charts.jetstack.io"
+        - "helm repo add sealed-secrets https://bitnami-labs.github.io/sealed-secrets"
+        - "helm repo update"
+
+    - name: Install Metrics Server
+      command: |
+        helm upgrade --install metrics-server metrics-server/metrics-server \
+          --namespace kube-system \
+          --set args[0]=--kubelet-preferred-address-types=InternalIP \
+          --set args[1]=--kubelet-insecure-tls
+      register: metrics_install
+      changed_when: "'installed' in metrics_install.stdout or 'upgraded' in metrics_install.stdout"
+
+    - name: Install NGINX Ingress Controller
+      command: |
+        helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+          --namespace ingress-nginx \
+          --create-namespace \
+          --set controller.service.type=LoadBalancer \
+          --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-type"=nlb
+      register: nginx_install
+      changed_when: "'installed' in nginx_install.stdout or 'upgraded' in nginx_install.stdout"
+
+    - name: Install AWS Load Balancer Controller
+      command: |
+        helm upgrade --install aws-load-balancer-controller aws-load-balancer-controller/aws-load-balancer-controller \
+          --namespace kube-system \
+          --set clusterName={{ cluster_name }} \
+          --set serviceAccount.create=true \
+          --set serviceAccount.name=aws-load-balancer-controller \
+          --set serviceAccount.annotations."eks\.amazonaws\.com/role-arn"={{ lookup('ansible.builtin.env', 'AWS_LBC_ROLE_ARN') }}
+      register: lbc_install
+      changed_when: "'installed' in lbc_install.stdout or 'upgraded' in lbc_install.stdout"
+
+    - name: Install External DNS
+      command: |
+        helm upgrade --install external-dns external-dns/external-dns \
+          --namespace external-dns \
+          --create-namespace \
+          --set provider=aws \
+          --set aws.zoneType=public \
+          --set domainFilters[0]={{ hosted_zone_name }} \
+          --set serviceAccount.create=true \
+          --set serviceAccount.name=external-dns \
+          --set serviceAccount.annotations."eks\.amazonaws\.com/role-arn"={{ lookup('ansible.builtin.env', 'AWS_EXTERNAL_DNS_ROLE_ARN') }}
+      register: external_dns_install
+      changed_when: "'installed' in external_dns_install.stdout or 'upgraded' in external_dns_install.stdout"
+
+    - name: Install Cert Manager
+      command: |
+        helm upgrade --install cert-manager cert-manager/cert-manager \
+          --namespace cert-manager \
+          --create-namespace \
+          --version v1.13.0 \
+          --set installCRDs=true \
+          --set serviceAccount.annotations."eks\.amazonaws\.com/role-arn"={{ lookup('ansible.builtin.env', 'AWS_CERT_MANAGER_ROLE_ARN') }}
+      register: cert_manager_install
+      changed_when: "'installed' in cert_manager_install.stdout or 'upgraded' in cert_manager_install.stdout"
+
+    - name: Create Let's Encrypt Issuer
+      template:
+        src: templates/letsencrypt-issuer.yaml.j2
+        dest: /tmp/letsencrypt-issuer.yaml
+      vars:
+        issuer_type: "{{ cert_issuer_type }}"
+
+    - name: Apply Let's Encrypt Issuer
+      command: kubectl apply -f /tmp/letsencrypt-issuer.yaml
+      register: issuer_apply
+      changed_when: "'created' in issuer_apply.stdout or 'configured' in issuer_apply.stdout"
+
+    - name: Install Sealed Secrets
+      command: |
+        helm upgrade --install sealed-secrets sealed-secrets/sealed-secrets \
+          --namespace kube-system \
+          --set secretName=sealed-secrets-key \
+          --set serviceAccount.create=true \
+          --set serviceAccount.name=sealed-secrets-controller
+      register: sealed_secrets_install
+      changed_when: "'installed' in sealed_secrets_install.stdout or 'upgraded' in sealed_secrets_install.stdout"
+
+    - name: Install Cluster Autoscaler
+      command: |
+        helm upgrade --install cluster-autoscaler cluster-autoscaler/cluster-autoscaler \
+          --namespace kube-system \
+          --set autoDiscovery.clusterName={{ cluster_name }} \
+          --set awsRegion=us-east-1 \
+          --set serviceAccount.create=true \
+          --set serviceAccount.name=cluster-autoscaler \
+          --set serviceAccount.annotations."eks\.amazonaws\.com/role-arn"={{ lookup('ansible.builtin.env', 'AWS_CLUSTER_AUTOSCALER_ROLE_ARN') }}
+      register: autoscaler_install
+      changed_when: "'installed' in autoscaler_install.stdout or 'upgraded' in autoscaler_install.stdout"
+
+    - name: Wait for add-ons to be ready
+      command: kubectl wait --for=condition=available --timeout=300s deployment -l app.kubernetes.io/name=ingress-nginx -n ingress-nginx
+      register: wait_nginx
+      retries: 10
+      delay: 30
+      until: wait_nginx.rc == 0
+
+    - name: Display add-on installation status
+      debug:
+        msg: "All Kubernetes add-ons have been successfully installed and configured"
