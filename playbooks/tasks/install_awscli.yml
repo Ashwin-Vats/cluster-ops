@@ -1,24 +1,23 @@
 ---
-- name: Download AWS CLI v2 installer
-  get_url:
-    url: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
-    dest: /tmp/awscliv2.zip
+- name: Download AWS CLI v2 installer (Windows)
+  win_get_url:
+    url: https://awscli.amazonaws.com/AWSCLIV2.msi
+    dest: C:\temp\AWSCLIV2.msi
+  when: ansible_os_family == 'Windows'
 
-- name: Unzip AWS CLI installer
-  unarchive:
-    src: /tmp/awscliv2.zip
-    dest: /tmp/
-    remote_src: yes
-
-- name: Install AWS CLI v2
-  command: /tmp/aws/install
-  become: yes
+- name: Install AWS CLI v2 (Windows)
+  win_package:
+    path: C:\temp\AWSCLIV2.msi
+    state: present
+  when: ansible_os_family == 'Windows'
 
 - name: Verify AWS CLI installation
-  command: aws --version
+  win_command: aws --version
   register: aws_version
   failed_when: aws_version.rc != 0
+  when: ansible_os_family == 'Windows'
 
 - name: Display AWS CLI version
   debug:
     msg: "{{ aws_version.stdout }}"
+  when: ansible_os_family == 'Windows'
